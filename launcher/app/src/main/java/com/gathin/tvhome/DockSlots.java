@@ -50,6 +50,11 @@ final class DockSlots {
         return dockRow && (singleRow || position < dockSize);
     }
 
+    /** Invisible places that fill the last row after {@code tiles} tiles, so the next tile starts a new row. */
+    static int rowFill(int tiles, int columns) {
+        return (columns - tiles % columns) % columns;
+    }
+
     /** A position focus can land on: an empty slot sends it to the last dock app. */
     static int focusable(int position, int docked, int empty) {
         return empty > 0 && position >= docked && position < docked + empty ? docked - 1 : position;

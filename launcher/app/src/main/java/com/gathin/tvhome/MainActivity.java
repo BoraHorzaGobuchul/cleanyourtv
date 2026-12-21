@@ -1,5 +1,7 @@
 package com.gathin.tvhome;
 
+import android.util.Log;
+import android.annotation.SuppressLint;
 import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
@@ -703,6 +705,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         });
         if (dockRow) grid.addItemDecoration(new DockDecoration(COLUMNS, density, cinematic, cfg.alwaysShowNames, cfg.dockOpacity, cfg.dockGlass, cfg.dockEvenPadding, cfg.dockBand,
                 singleRow, cfg.dockBandAll));
+        if (dockRow && cfg.dockLine && !singleRow) grid.addItemDecoration(new DockLine(COLUMNS, density));
         if (cfg.fadeRows) TopFade.attach(grid, 48 * density);
         // Reduced motion: the tiles are simply there, with no entrance (reloadApps skips it there too).
         if (animations && !reducedMotion) {
@@ -879,6 +882,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         });
         btnLibraryTop.setVisibility(cfg.libraryButton && cfg.appLibrary ? View.VISIBLE : View.GONE);
         addTopBarApps(cfg.topBarApps, cfg.launchActions);
+        addBluetoothButton(cfg.bluetoothAction, btnSettings);
         iconOnlyButtons = cfg.iconOnlyButtons;
         topMenu = cfg.topMenu;
         wifiIconOnly = iconOnlyButtons && cfg.wifiLabelWidth <= 0;
@@ -1425,6 +1429,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private final ViewTreeObserver.OnGlobalFocusChangeListener glassFocusListener = (oldF, newF) -> {
         boolean onTile = newF != null && newF.getId() == R.id.card;
         if (!onTile) hideGlass();
+        updatePillSubtitle();
     };
 
     private void onStorageMounted() {
@@ -1445,6 +1450,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         cancelHoldOk();
         if (gameDay != null) gameDay.shutdown();
         unregisterReceiver(packageReceiver);
+        if (btnBluetooth != null) unregisterReceiver(bluetoothReceiver);
         if (openOnStartOnWake) unregisterReceiver(wakeReceiver);
         if (waitingForStorage) {
             handler.removeCallbacks(storageTimeout);
@@ -1917,7 +1923,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             glassAccent = accent;
             glass.setAccent(accent);
         }
-        if (!glassShown) {
+        if (adapter.isPillAt(position)) {
+            hideGlass();   // it turns white itself, as the top bar buttons do
+        } else if (!glassShown) {
             springX.cancel();
             springY.cancel();
             glass.setTranslationX(x);
@@ -1964,7 +1972,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         int pos = Math.max(0, Math.min(lastFocused, adapter.appCount() - 1));
         RecyclerView.ViewHolder vh = grid.findViewHolderForAdapterPosition(pos);
         View card = vh == null ? null : vh.itemView.findViewById(R.id.card);
-        if (card == null || card.getWidth() <= 0 || !card.isFocused()) return;
+        if (card == null || card.getWidth() <= 0 || !card.isFocused() || adapter.isPillAt(pos)) return;
         float pad = 6f * density;
         float scale = adapter.focusScale();
         int w = (int) (card.getWidth() * scale + 2 * pad);
@@ -2539,6 +2547,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 focusLibrary();
                 return true;
             }
+            if (forward && adapter.endsRowBeforeBottom(position)) return true;
             // In the dock, the last app is the row's end: the empty slots after it take no focus.
             int rowCount = position < COLUMNS ? Math.min(count, adapter.dockFilled()) : count;
             return GridNavigation.atHorizontalEdge(position, rowCount, COLUMNS,
@@ -2699,6 +2708,115 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             bar.addView(button, bar.indexOfChild(getResources().getBoolean(R.bool.rtl_menu_bar) ? btnVpn : btnWifi));
             topAppButtons.add(button);
         }
+    }
+
+    /** bluetooth_action: a round Bluetooth button beside Settings that opens the TV's own pairing screen. */
+    private final android.content.BroadcastReceiver bluetoothReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            updatePillSubtitle();
+        }
+    };
+    /** The Bluetooth button (bluetooth_action), or null; and the line under the focused Wi-Fi or Bluetooth button. */
+    private TextView btnBluetooth, pillSubtitle;
+
+    /** Shows the network or the paired device under the Wi-Fi or Bluetooth button while it has focus. */
+    private void updatePillSubtitle() {
+        View pill = btnWifi != null && btnWifi.isFocused() && wifiIconOnly ? btnWifi
+                : btnBluetooth != null && btnBluetooth.isFocused() ? btnBluetooth : null;
+        if (pill == null) {
+            if (pillSubtitle != null) pillSubtitle.setVisibility(View.GONE);
+            return;
+        }
+        if (pillSubtitle == null) {
+            pillSubtitle = (TextView) getLayoutInflater().inflate(R.layout.pill_subtitle, root, false);
+            root.addView(pillSubtitle);
+        }
+        pillSubtitle.setText(pill == btnWifi ? wifiName() : bluetoothName());
+        pillSubtitle.setVisibility(View.VISIBLE);
+        pillSubtitle.measure(View.MeasureSpec.makeMeasureSpec((int) (320 * density), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.UNSPECIFIED);
+        int[] at = new int[2], origin = new int[2];
+        pill.getLocationInWindow(at);
+        root.getLocationInWindow(origin);
+        // Centred under the button, but never past the edge the buttons end at.
+        int width = pillSubtitle.getMeasuredWidth();
+        float x = at[0] - origin[0] + (pill.getWidth() - width) / 2f;
+        pillSubtitle.setTranslationX(Math.max(0, Math.min(x, root.getWidth() - 56 * density - width)));
+        pillSubtitle.setTranslationY(at[1] - origin[1] + pill.getHeight() + 2 * density);
+    }
+
+    /** The Wi-Fi network's name, "Wi-Fi" when connected but Android hides the name, NETWORK CABLE on Ethernet alone, or NOT CONNECTED. */
+    @SuppressWarnings("deprecation")
+    private String wifiName() {
+        boolean cable = false;
+        try {
+            ConnectivityManager cm = getApplicationContext().getSystemService(ConnectivityManager.class);
+            for (Network net : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) cable = true;
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                String ssid = wm.getConnectionInfo().getSSID();
+                ssid = ssid == null ? "" : ssid.replace("\"", "").trim();
+                return ssid.isEmpty() || ssid.contains("<unknown") || ssid.equals("0x") ? getString(R.string.wifi) : ssid;
+            }
+        } catch (RuntimeException e) {
+            Log.w("TvHome", "cannot read the Wi-Fi network: " + e);
+        }
+        return getString(cable ? R.string.network_cable : R.string.wifi_not_connected);
+    }
+
+    /** The connected Bluetooth devices, else the paired ones, NOT PAIRED without any, or BLUETOOTH OFF. */
+    @SuppressLint("MissingPermission")
+    private String bluetoothName() {
+        List<String> paired = new ArrayList<>(), connected = new ArrayList<>();
+        try {
+            android.bluetooth.BluetoothManager bm = getSystemService(android.bluetooth.BluetoothManager.class);
+            android.bluetooth.BluetoothAdapter radio = bm != null ? bm.getAdapter() : null;
+            if (radio != null && !radio.isEnabled()) return getString(R.string.bluetooth_off);
+            if (radio != null && radio.getBondedDevices() != null) {
+                for (android.bluetooth.BluetoothDevice device : radio.getBondedDevices()) {
+                    String name = device.getName() != null ? device.getName() : device.getAddress();
+                    paired.add(name);
+                    try {
+                        // Not in the public SDK; without it every paired device is listed.
+                        if ((Boolean) device.getClass().getMethod("isConnected").invoke(device)) connected.add(name);
+                    } catch (ReflectiveOperationException ignored) {
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w("TvHome", "cannot read the paired Bluetooth devices: " + e);
+        }
+        if (paired.isEmpty()) return getString(R.string.bluetooth_not_paired);
+        return TextUtils.join(", ", connected.isEmpty() ? paired : connected);
+    }
+
+    private void addBluetoothButton(String action, View btnSettings) {
+        if (action.isEmpty() || getPackageManager().resolveActivity(new Intent(action), 0) == null) return;
+        ViewGroup bar = findViewById(R.id.topButtons);
+        TextView button = (TextView) getLayoutInflater().inflate(R.layout.top_app_button, bar, false);
+        button.setId(View.generateViewId());   // pillKeys finds the bar's ends by id
+        button.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_bluetooth, 0, 0, 0);
+        button.setContentDescription("Bluetooth");
+        btnBluetooth = button;
+        // Bluetooth switched on or off, a device paired, connected or gone: the line under the button follows.
+        // Only the system can send these; they come from the Bluetooth app, so the receiver has to be exported.
+        android.content.IntentFilter changes = new android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED);
+        changes.addAction(android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+        changes.addAction(android.bluetooth.BluetoothDevice.ACTION_NAME_CHANGED);
+        changes.addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED);
+        changes.addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(bluetoothReceiver, changes, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(bluetoothReceiver, changes);
+        }
+        button.setOnClickListener(v -> open(new Intent(action)));
+        // Left of Settings on screen; the Hebrew bar is listed mirrored, Settings first.
+        bar.addView(button, bar.indexOfChild(btnSettings) + (getResources().getBoolean(R.bool.rtl_menu_bar) ? 1 : 0));
+        topAppButtons.add(button);
     }
 
     @Override public void onLibraryUp() {
@@ -3029,6 +3147,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** Shows the Wi-Fi network name on the button when we can read it, otherwise the connection type. */
     @SuppressWarnings("deprecation")
     private void updateWifiLabel() {
+        updatePillSubtitle();
         String text = getString(R.string.wifi);
         boolean vpn = false, online = false, validated = false;
         int icon = R.drawable.ic_wifi;
@@ -3990,6 +4109,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // Some firmware has no App info page at all; a row that only toasts "can't open" helps nobody.
         Intent info = SystemSettings.appInfo(this, pkg);
         if (info != null) addSettingsMenuRow(rows, popup, R.string.library_app_info, () -> open(info));
+        // Last row: the TV's own uninstall dialog, which asks first. Greyed out for built-in apps, which cannot be uninstalled.
+        Intent uninstall = SystemSettings.uninstall(this, pkg);
+        addSettingsMenuRow(rows, popup, R.string.tile_uninstall, () -> open(uninstall));
+        if (uninstall == null) {
+            View row = rows.getChildAt(rows.getChildCount() - 1);
+            row.setEnabled(false);
+            row.setFocusable(false);
+            row.setClickable(false);
+            row.setAlpha(0.35f);
+        }
         panel.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
         popup.setWidth(Math.max((int) (200 * density), panel.getMeasuredWidth()));
         // Dock tiles sit near the bottom of the screen: open the menu above the tile when it would not fit below.

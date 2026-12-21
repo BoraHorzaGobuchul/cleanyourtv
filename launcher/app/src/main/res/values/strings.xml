@@ -117,6 +117,11 @@
     <string name="library_remove_shortcut">Remove from Home</string>
     <string name="library_open">Open</string>
     <string name="library_app_info">App info</string>
+    <string name="network_cable" translatable="false">NETWORK CABLE</string>
+    <string name="wifi_not_connected" translatable="false">NOT CONNECTED</string>
+    <string name="bluetooth_off" translatable="false">BLUETOOTH OFF</string>
+    <string name="bluetooth_not_paired" translatable="false">NOT PAIRED</string>
+    <string name="tile_uninstall" translatable="false">Deinstall</string>
     <string name="library_save_failed">Could not save the shortcut</string>
     <string name="library_recent">New · Add to Home</string>
     <string name="library_hint_add">Press to add to Home · Hold for options</string>

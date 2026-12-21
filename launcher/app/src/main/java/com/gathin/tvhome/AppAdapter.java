@@ -191,6 +191,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private final boolean singleRow;
     /** config always_show_names: the alpha of an unfocused tile's name (0 hides it). */
     private final float restNameAlpha;
+    /** config show_tile_names: false keeps every name hidden, the focused one too. */
+    private final boolean showTileNames;
     /** cinematic_home: only then does a launch record the last-opened app the shelf uses. */
     private final boolean cinematic;
     /** Dock order (config.xml dock_apps, or a theme's config.json). */
@@ -199,6 +201,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private final boolean fillDock;
     /** Dock apps found at the last reload, and the empty slots after them. */
     private int docked, emptySlots;
+    /** Package of the tile with the last row to itself (config.xml, bottom_app); empty for none. */
+    private final String bottomApp;
+    /** Where that tile's row filler starts, or -1 without the tile, and how many invisible places it has. */
+    private int bottomStart = -1, bottomPads;
     /** Never shown as tiles (res/values/config.xml, hidden_apps). */
     private final Set<String> hidden;
     /** Apps pre-seeded into the App library's "added" set (config.xml library_apps); empty by default. */
@@ -243,7 +249,9 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         this.dockTitle = cfg.dockTitle;
         this.dockRow = cfg.dockRow;
         this.singleRow = cfg.singleRow;
+        this.bottomApp = cfg.singleRow ? "" : cfg.bottomApp;
         this.restNameAlpha = cfg.alwaysShowNames ? 0.75f : 0f;
+        this.showTileNames = cfg.showTileNames;
         this.cinematic = cfg.cinematicHome;
         this.launchActions = cfg.launchActions;
         this.iconTiles = new HashSet<>(Arrays.asList(ctx.getResources().getStringArray(R.array.icon_tiles)));
@@ -338,6 +346,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                     new ComponentName(ctx, HomeSettingsActivity.class), null,
                     ctx.getDrawable(R.drawable.ic_home_settings), null, 0));
         }
+        // bottom_app leaves the order before the dock is counted; it comes back below everything else.
+        Entry bottom = null;
+        for (int i = 0; i < fresh.size() && bottom == null && !bottomApp.isEmpty(); i++) {
+            if (fresh.get(i).pkg.equals(bottomApp)) bottom = fresh.remove(i);
+        }
         docked = 0;
         while (docked < fresh.size() && isDocked(fresh.get(docked))) docked++;
         emptySlots = dockRow && !reordering ? DockSlots.empty(docked, dockSize, fresh.size(), fillDock) : 0;
@@ -345,6 +358,12 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             fresh.add(docked + i, new Entry(Entry.EMPTY, "", new ComponentName(ctx, "empty-dock-slot-" + i),
                     null, null, null, 0));
         }
+        bottomStart = bottom != null ? fresh.size() : -1;
+        bottomPads = bottom != null ? DockSlots.rowFill(fresh.size(), dockSize) : 0;
+        for (int i = 0; i < bottomPads; i++) {
+            fresh.add(new Entry(Entry.EMPTY, "", new ComponentName(ctx, "empty-bottom-slot-" + i), null, null, null, 0));
+        }
+        if (bottom != null) fresh.add(bottom);
         items.clear();
         items.addAll(fresh);
         notifyDataSetChanged();
@@ -483,7 +502,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         // The dock has no labels, unless always_show_names asks for them (DockDecoration then makes room in the band).
         // In a single row every tile is the dock's kind: the big title above names it.
         boolean dockKind = DockSlots.inDockRow(dockRow, singleRow, position, dockSize);
-        h.name.setVisibility(dockKind && restNameAlpha == 0f ? View.INVISIBLE : View.VISIBLE);
+        h.name.setVisibility(!showTileNames || dockKind && restNameAlpha == 0f ? View.INVISIBLE : View.VISIBLE);
         h.inDock = dockKind;
         boolean focused = h.card.isFocused();   // a rebind after reload() can hit the focused tile
         h.name.setAlpha(focused ? 1f : restNameAlpha);
@@ -496,6 +515,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         // A fully opaque banner covers the whole card (centerCrop), so the card's own fill under it is drawn for
         // nothing on every frame; keep it under banners with transparent parts and under icon tiles.
         h.card.setBackground(e.banner != null && e.banner.getOpacity() == PixelFormat.OPAQUE ? null : h.cardBackground);
+        // bottom_app looks like a top bar button: pill_bg's colours, and its transparent artwork takes pill_text's.
+        boolean pill = isPillAt(position);
+        if (pill) h.card.setBackgroundResource(R.drawable.tile_pill_bg);
+        h.banner.setImageTintList(pill ? ctx.getResources().getColorStateList(R.drawable.pill_text) : null);
         if (uniformTiles && e.banner == null) {
             if (e.backdrop == null) e.backdrop = backdrop(e.icon, ambientColorAt(position));
             h.card.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, e.backdrop));
@@ -615,9 +638,9 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         return emptySlots > 0;
     }
 
-    /** Tiles that can be moved: everything but the "Default home" tile, which always stays last. */
+    /** Tiles that can be moved: everything but bottom_app's row and the "Default home" tile, which stay last. */
     int movableCount() {
-        int n = items.size();
+        int n = bottomStart >= 0 ? Math.min(bottomStart, items.size()) : items.size();
         return n > 0 && items.get(n - 1).kind == Entry.HOME_SETTINGS ? n - 1 : n;
     }
 
@@ -662,8 +685,21 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         return emptySlots > 0 ? docked : dockSize;
     }
 
-    /** A position focus can land on: an empty dock slot gives the last dock app. */
+    /** bottom_app with a transparent banner is drawn like a top bar button and takes no glass highlight. */
+    boolean isPillAt(int position) {
+        if (bottomStart < 0 || position < 0 || position >= items.size()) return false;
+        Entry e = items.get(position);
+        return e.pkg.equals(bottomApp) && e.banner != null && e.banner.getOpacity() != PixelFormat.OPAQUE;
+    }
+
+    /** Whether the place after this one is an invisible filler, so this tile ends its row. */
+    boolean endsRowBeforeBottom(int position) {
+        return bottomPads > 0 && position == bottomStart - 1;
+    }
+
+    /** A position focus can land on: an empty dock slot gives the last dock app, a filler the tile before it. */
     int focusablePosition(int position) {
+        if (bottomPads > 0 && position >= bottomStart && position < bottomStart + bottomPads) position = bottomStart - 1;
         return DockSlots.focusable(position, docked, emptySlots);
     }
 

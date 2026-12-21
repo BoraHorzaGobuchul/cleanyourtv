@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The line under the focused Wi-Fi or Bluetooth button, placed in MainActivity.updatePillSubtitle. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:maxWidth="320dp"
+    android:singleLine="true"
+    android:ellipsize="end"
+    android:focusable="false"
+    android:includeFontPadding="false"
+    android:textColor="#E6FFFFFF"
+    android:textSize="11sp"
+    android:fontFamily="@string/font_medium"
+    android:letterSpacing="0.08" />

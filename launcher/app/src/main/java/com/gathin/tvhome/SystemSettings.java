@@ -67,6 +67,18 @@ final class SystemSettings {
         return context.getPackageManager().resolveActivity(info, PackageManager.MATCH_DEFAULT_ONLY) != null ? info : null;
     }
 
+    /** The TV's uninstall dialog for pkg, or null for a built-in app or where the firmware has no such dialog. */
+    static Intent uninstall(Context context, String pkg) {
+        PackageManager pm = context.getPackageManager();
+        try {
+            if ((pm.getApplicationInfo(pkg, 0).flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) return null;
+        } catch (PackageManager.NameNotFoundException e) {
+            return null;
+        }
+        Intent delete = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg));
+        return pm.resolveActivity(delete, PackageManager.MATCH_DEFAULT_ONLY) != null ? delete : null;
+    }
+
     /**
      * The TV's display or picture settings. On Xiaomi sets, the AOSP DISPLAY_SETTINGS action resolves to
      * an empty stub in DroidTvSettings; prefer Xiaomi's own PictureActivity where installed.
